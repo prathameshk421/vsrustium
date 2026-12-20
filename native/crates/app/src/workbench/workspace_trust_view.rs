@@ -232,7 +232,7 @@ impl Workbench {
                 match step {
                     ResourceTrustStep::Done(value) => break value,
                     ResourceTrustStep::WaitSame(rx) => match rx.await.ok().flatten() {
-                        Some(true) => {}
+                        Some(true) => break json!(true),
                         Some(false) => break json!(false),
                         None => break Value::Null,
                     },
@@ -277,10 +277,7 @@ impl Workbench {
             .filter(|(_, request)| request.keys.iter().any(|key| untrusted_set.contains(key)))
             .map(|(index, _)| index)
             .collect();
-        if let Some(same) = overlapping.iter().copied().find(|&index| {
-            let request = &self.workspace_trust.resource_requests[index];
-            request.keys.len() == untrusted_set.len() && request.keys.iter().all(|key| untrusted_set.contains(key))
-        }) {
+        if let Some(same) = overlapping.iter().copied().find(|&index| self.workspace_trust.resource_requests[index].keys == untrusted_set) {
             let (tx, rx) = oneshot::channel();
             self.workspace_trust.resource_requests[same].waiters.push(tx);
             return ResourceTrustStep::WaitSame(rx);
@@ -295,17 +292,9 @@ impl Workbench {
             return ResourceTrustStep::WaitOverlapping(receivers);
         }
         let id = self.workspace_trust.next_resource_request_id();
-        let mut keys = Vec::new();
-        let mut seen = HashSet::new();
-        for (uri, _) in &untrusted {
-            let key = uri.to_string(false);
-            if seen.insert(key.clone()) {
-                keys.push(key);
-            }
-        }
         let uris: Vec<TrustUri> = untrusted.iter().map(|(uri, _)| TrustUri::of(uri)).collect();
         let (tx, rx) = oneshot::channel();
-        self.workspace_trust.resource_requests.push(ResourceTrustRequest { id, keys, uris, waiters: vec![tx] });
+        self.workspace_trust.resource_requests.push(ResourceTrustRequest { id, keys: untrusted_set, uris, waiters: vec![tx] });
         let dialog = resource_trust_dialog(&untrusted, options);
         let answer = self.show_custom_dialog(dialog, cx);
         cx.spawn_in(window, async move |workbench, cx| {
@@ -333,7 +322,7 @@ impl Workbench {
                 Some(trusted)
             }
             Err(error) => {
-                self.notify_error(error);
+                self.notify_error(crate::nls::localize_key(Some("vs/workbench/services/workspaces/common/workspaceTrust#unresolvedWorkspaceTrustSource"), error));
                 None
             }
         };
@@ -597,7 +586,7 @@ fn resource_trust_dialog(untrusted: &[(Uri, bool)], options: &ResourceTrustOptio
     let is_workspace = folders.is_empty() && workspace_file.is_some();
     let shown: Vec<&Uri> = if is_workspace { workspace_file.into_iter().collect() } else { folders };
     let is_folders = !is_workspace && shown.len() > 1;
-    let choose = |folder: &'static str, several: &'static str, workspace: &'static str| {
+    let choose = |folder, several, workspace| {
         if is_workspace {
             workspace
         } else if is_folders {
@@ -607,45 +596,56 @@ fn resource_trust_dialog(untrusted: &[(Uri, bool)], options: &ResourceTrustOptio
         }
     };
     let primary_detail = if is_workspace {
-        "You are trying to open an untrusted workspace. Do you trust the authors of this content?"
+        crate::nls::localize_key(
+            Some("vs/workbench/contrib/workspace/browser/workspace.contribution#resourcesTrustWorkspaceDetails"),
+            "You are trying to open an untrusted workspace. Do you trust the authors of this content?",
+        )
+        .into_owned()
+    } else if let Some(message) = (if is_folders { options.plural_message.as_deref() } else { None }).or(options.message.as_deref()) {
+        message.to_owned()
+    } else if is_folders {
+        crate::nls::localize_key(
+            Some("vs/workbench/contrib/workspace/browser/workspace.contribution#resourcesTrustFoldersDetails"),
+            "You are trying to open untrusted folders. Do you trust the authors of this content?",
+        )
+        .into_owned()
     } else {
-        (if is_folders { options.plural_message.as_deref() } else { None })
-            .or(options.message.as_deref())
-            .unwrap_or(if is_folders {
-                "You are trying to open untrusted folders. Do you trust the authors of this content?"
-            } else {
-                "You are trying to open an untrusted folder. Do you trust the authors of this content?"
-            })
+        crate::nls::localize_key(
+            Some("vs/workbench/contrib/workspace/browser/workspace.contribution#resourcesTrustDetails"),
+            "You are trying to open an untrusted folder. Do you trust the authors of this content?",
+        )
+        .into_owned()
     };
     let mut details = vec![
-        primary_detail.to_owned(),
-        "If you don't trust the authors of these files, we recommend not continuing as the files may be malicious. See [our docs](https://aka.ms/vscode-workspace-trust) to learn more.".into(),
+        primary_detail,
+        crate::nls::localize_key(
+            Some("vs/workbench/contrib/workspace/browser/workspace.contribution#resourcesTrustLearnMore"),
+            "If you don't trust the authors of these files, we recommend not continuing as the files may be malicious. See [our docs](https://aka.ms/vscode-workspace-trust) to learn more.",
+        )
+        .into_owned(),
     ];
     details.extend(shown.iter().map(|uri| format!("`{}`", resource_label(uri))));
+    let (message_key, message_default) = choose(
+        ("vs/workbench/contrib/workspace/browser/workspace.contribution#resourcesTrustMessage", "Do you trust the authors of the files in this folder?"),
+        ("vs/workbench/contrib/workspace/browser/workspace.contribution#resourcesTrustFoldersMessage", "Do you trust the authors of the files in these folders?"),
+        ("vs/workbench/contrib/workspace/browser/workspace.contribution#resourcesTrustWorkspaceMessage", "Do you trust the authors of the files in this workspace?"),
+    );
+    let (trust_key, trust_default) = choose(
+        ("vs/workbench/contrib/workspace/browser/workspace.contribution#trustResources", "&&Trust Folder & Continue"),
+        ("vs/workbench/contrib/workspace/browser/workspace.contribution#trustFoldersResources", "&&Trust Folders & Continue"),
+        ("vs/workbench/contrib/workspace/browser/workspace.contribution#trustWorkspaceResources", "&&Trust Workspace & Continue"),
+    );
     CustomDialog {
         icon: "shield",
-        message: choose(
-            "Do you trust the authors of the files in this folder?",
-            "Do you trust the authors of the files in these folders?",
-            "Do you trust the authors of the files in this workspace?",
-        )
-        .into(),
+        message: crate::nls::localize_key(Some(message_key), message_default).into_owned(),
         detail: None,
         details,
         inputs: Vec::new(),
         checkbox: None,
         checkbox_checked: false,
         buttons: vec![
-            DialogButton {
-                label: choose(
-                    "Trust Folder & Continue",
-                    "Trust Folders & Continue",
-                    "Trust Workspace & Continue",
-                )
-                .into(),
-                detail: None,
-            },
-            DialogButton { label: "Cancel".into(), detail: None },
+            DialogButton { label: crate::nls::localize_key(Some(trust_key), trust_default).into_owned(), detail: None },
+            DialogButton { label: crate::nls::localize_key(Some("vs/workbench/contrib/workspace/browser/workspace.contribution#cancelWorkspaceTrustButton"), "Cancel").into_owned(), detail: None },
         ],
         cancel: Some(1),
     }
