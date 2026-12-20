@@ -29,7 +29,7 @@ pub const BANNER_DISMISSED_KEY: &str = "workbench.banner.restrictedMode.dismisse
 pub struct ResourceTrustRequest {
     pub id: u64,
     /// Unique `uri.to_string(false)` keys of the untrusted resources this dialog asks for.
-    pub keys: Vec<String>,
+    pub keys: std::collections::HashSet<String>,
     /// The resources `set_uris_trust` updates when the dialog completes.
     pub uris: Vec<TrustUri>,
     /// Callers waiting on this dialog's answer (`Some(true)` trusted, `Some(false)` declined, `None` failed).

@@ -125,7 +125,8 @@ fn workspace_trust_rpcs_route_to_workbench_trust(cx: &mut TestAppContext) {
     assert_eq!(trusted_wb.update_in(trusted_cx, |wb, window, cx| wb.answer_host_request("MainThreadWorkspace", "$requestWorkspaceTrust", &[json!({})], window, cx)), Ok(json!(true)));
     assert_eq!(trusted_wb.update_in(trusted_cx, |wb, window, cx| wb.answer_host_request("MainThreadWorkspace", "$requestResourceTrust", &[json!({ "uri": trusted_uri })], window, cx)), Ok(json!(true)));
 
-    // Untrusted window: `$isResourceTrusted` is false; `$requestWorkspaceTrust` and `$requestResourceTrust` prompt.
+    // Untrusted window: `$isResourceTrusted` is false; `$requestWorkspaceTrust` and `$requestResourceTrust` return
+    // `Outcome::Pending` (their modal dialogs and persistence are tested in `workspace_trust_view/tests.rs`).
     let untrusted_workspace = Workspace::folder(untrusted_dir.clone());
     let (sender, _receiver) = std::sync::mpsc::channel();
     let (untrusted_wb, untrusted_cx) = cx.add_window_view(|_, cx| {
@@ -141,32 +142,6 @@ fn workspace_trust_rpcs_route_to_workbench_trust(cx: &mut TestAppContext) {
     let dispatch = |wb: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, method: &str, args: Vec<Value>| {
         wb.update_in(cx, |wb, window, cx| wb.handle_host_request(ForwardedRequest { req: 1, proxy: "MainThreadWorkspace", method: method.into(), args }, window, cx))
     };
-
-    // `$requestWorkspaceTrust` cancelled via Escape -> undefined (`Value::Null`), window stays untrusted.
-    let Outcome::Pending(mut ws_cancel) = dispatch(&untrusted_wb, untrusted_cx, "$requestWorkspaceTrust", vec![json!({})]) else { panic!("expected dialog") };
-    untrusted_cx.run_until_parked();
-    assert_eq!(ws_cancel.try_recv().unwrap(), None, "waiting on workspace trust dialog");
-    untrusted_cx.simulate_keystrokes("escape");
-    untrusted_cx.run_until_parked();
-    assert_eq!(ws_cancel.try_recv().unwrap(), Some(Ok(Value::Null)));
-    assert!(!untrusted_wb.read_with(untrusted_cx, |wb, _| wb.workspace_trust.is_trusted()));
-
-    // `$requestResourceTrust` declined via Escape -> `false`, resource stays untrusted.
-    let Outcome::Pending(mut res_cancel) = dispatch(&untrusted_wb, untrusted_cx, "$requestResourceTrust", vec![json!({ "uri": untrusted_uri })]) else { panic!("expected dialog") };
-    untrusted_cx.run_until_parked();
-    assert_eq!(res_cancel.try_recv().unwrap(), None, "waiting on resource trust dialog");
-    untrusted_cx.simulate_keystrokes("escape");
-    untrusted_cx.run_until_parked();
-    assert_eq!(res_cancel.try_recv().unwrap(), Some(Ok(json!(false))));
-    assert_eq!(untrusted_wb.update_in(untrusted_cx, |wb, window, cx| wb.answer_host_request("MainThreadWorkspace", "$isResourceTrusted", std::slice::from_ref(&untrusted_uri), window, cx)), Ok(json!(false)));
-
-    // `$requestResourceTrust` accepted via Enter -> `true`, resource and window become trusted.
-    let Outcome::Pending(mut res_accept) = dispatch(&untrusted_wb, untrusted_cx, "$requestResourceTrust", vec![json!({ "uri": untrusted_uri })]) else { panic!("expected dialog") };
-    untrusted_cx.run_until_parked();
-    assert_eq!(res_accept.try_recv().unwrap(), None, "waiting on resource trust dialog");
-    untrusted_cx.simulate_keystrokes("enter");
-    untrusted_cx.run_until_parked();
-    assert_eq!(res_accept.try_recv().unwrap(), Some(Ok(json!(true))));
-    assert_eq!(untrusted_wb.update_in(untrusted_cx, |wb, window, cx| wb.answer_host_request("MainThreadWorkspace", "$isResourceTrusted", std::slice::from_ref(&untrusted_uri), window, cx)), Ok(json!(true)));
-    assert!(untrusted_wb.read_with(untrusted_cx, |wb, _| wb.workspace_trust.is_trusted()));
+    assert!(matches!(dispatch(&untrusted_wb, untrusted_cx, "$requestWorkspaceTrust", vec![json!({})]), Outcome::Pending(_)));
+    assert!(matches!(dispatch(&untrusted_wb, untrusted_cx, "$requestResourceTrust", vec![json!({ "uri": untrusted_uri })]), Outcome::Pending(_)));
 }

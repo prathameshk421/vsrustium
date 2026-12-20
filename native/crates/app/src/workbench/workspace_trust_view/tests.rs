@@ -302,7 +302,7 @@ fn request_resource_trust_prompts_and_persists_or_declines(cx: &mut TestAppConte
         assert!(dialog.details[1].contains("https://aka.ms/vscode-workspace-trust"));
         assert!(dialog.details[2].contains("untrusted-git-repo"));
         let labels: Vec<&str> = dialog.buttons.iter().map(|button| button.label.as_str()).collect();
-        assert_eq!(labels, ["Trust Folder & Continue", "Cancel"]);
+        assert_eq!(labels, ["&&Trust Folder & Continue", "Cancel"]);
         assert_eq!(dialog.cancel, Some(1));
     });
 
@@ -417,7 +417,7 @@ fn request_resource_trust_coalesces_concurrent_requests_and_handles_workspace_fi
         assert_eq!(wb.dialogs.len(), 1);
         let dialog = &wb.dialogs[0].dialog;
         assert_eq!(dialog.message, "Do you trust the authors of the files in this workspace?");
-        assert_eq!(dialog.buttons[0].label, "Trust Workspace & Continue");
+        assert_eq!(dialog.buttons[0].label, "&&Trust Workspace & Continue");
         assert!(dialog.details[2].contains("project.code-workspace"));
     });
     wb.update(cx1, |wb, cx| wb.close_custom_dialog(0, cx));
