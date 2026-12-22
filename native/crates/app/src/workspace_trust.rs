@@ -214,11 +214,15 @@ impl WorkspaceTrust {
         // `setUrisTrust`: a `vscode-vfs` URI already stored is taken as stored; another is canonical, and trusting
         // one whose source is unresolved throws before anything changes.
         let canonical = uris.iter().map(|uri| match uri {
-            TrustUri::Other(uri) if uri.scheme == "vscode-vfs" => match self.stored_trust_uri(uri) {
-                Some(stored) => Ok(TrustUri::Other(stored)),
-                None if trusted && is_unresolved_virtual(uri) => Err(UNRESOLVED_SOURCE),
-                None => Ok(TrustUri::Other(uri.clone())),
-            },
+            TrustUri::Other(uri) if uri.scheme == "vscode-vfs" => {
+                if trusted && is_unresolved_virtual(uri) {
+                    return Err(UNRESOLVED_SOURCE);
+                }
+                match self.stored_trust_uri(uri) {
+                    Some(stored) => Ok(TrustUri::Other(stored)),
+                    None => Ok(TrustUri::Other(uri.clone())),
+                }
+            }
             uri => Ok(uri.clone()),
         });
         let canonical: Vec<TrustUri> = canonical.collect::<Result<_, _>>()?;

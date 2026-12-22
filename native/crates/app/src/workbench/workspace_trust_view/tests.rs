@@ -496,4 +496,16 @@ fn request_resource_trust_does_not_loop_on_prestored_unresolved_virtual_uri(cx: 
     wb.read_with(cx1, |wb, _| {
         assert!(wb.notifications.model.items.iter().any(|n| n.message.raw.contains("source of this workspace could not be determined")));
     });
+
+    // Multi-resource approval containing pre-stored unresolved `vfs` + local `other` must fail atomically without
+    // granting partial trust to `other`.
+    let Outcome::Pending(mut multi) = wb.update_in(cx1, |wb, window, cx| wb.request_resource_trust(&json!({ "uri": vfs, "uris": [vfs, other] }), window, cx)) else {
+        panic!("multi-resource request should prompt")
+    };
+    assert_eq!(wb.read_with(cx1, |wb, _| wb.dialogs.len()), 1);
+    wb.update(cx1, |wb, cx| wb.close_custom_dialog(0, cx));
+    cx1.run_until_parked();
+    assert_eq!(multi.try_recv().unwrap(), Some(Ok(Value::Null)));
+    assert_eq!(wb.read_with(cx1, |wb, _| wb.dialogs.len()), 0);
+    assert!(matches!(wb.read_with(cx1, |wb, _| wb.is_resource_trusted(&other)), Outcome::Ready(Ok(val)) if val == json!(false)), "other must not be partially trusted");
 }
