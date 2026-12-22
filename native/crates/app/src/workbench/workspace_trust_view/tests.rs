@@ -509,3 +509,19 @@ fn request_resource_trust_does_not_loop_on_prestored_unresolved_virtual_uri(cx: 
     assert_eq!(wb.read_with(cx1, |wb, _| wb.dialogs.len()), 0);
     assert!(matches!(wb.read_with(cx1, |wb, _| wb.is_resource_trusted(&other)), Outcome::Ready(Ok(val)) if val == json!(false)), "other must not be partially trusted");
 }
+
+#[gpui::test]
+fn request_resource_trust_does_not_loop_when_approval_leaves_uri_untrusted(cx: &mut TestAppContext) {
+    let stored = Uri::new("vscode-vfs", "github", "/c:/repo", "", "").unwrap().to_json();
+    let requested = Uri::new("vscode-vfs", "github", "/C:/repo", "", "").unwrap().to_json();
+    let (wb, cx1, _, _rx) = trust_window("/workspace", stored, cx);
+
+    let Outcome::Pending(mut pending) = wb.update_in(cx1, |wb, window, cx| wb.request_resource_trust(&json!({ "uri": requested }), window, cx)) else {
+        panic!("case-differing VFS URI should prompt")
+    };
+    assert_eq!(wb.read_with(cx1, |wb, _| wb.dialogs.len()), 1);
+    wb.update(cx1, |wb, cx| wb.close_custom_dialog(0, cx));
+    cx1.run_until_parked();
+    assert_eq!(pending.try_recv().unwrap(), Some(Ok(Value::Null)));
+    assert_eq!(wb.read_with(cx1, |wb, _| wb.dialogs.len()), 0, "must not reopen dialog in a loop");
+}
