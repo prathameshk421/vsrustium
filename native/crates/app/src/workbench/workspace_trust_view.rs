@@ -238,13 +238,19 @@ impl Workbench {
                     },
                     ResourceTrustStep::WaitOverlapping(rxs) => {
                         let mut declined = false;
+                        let mut unresolved = false;
                         for rx in rxs {
-                            if rx.await.ok().flatten() == Some(false) {
-                                declined = true;
+                            match rx.await.ok().flatten() {
+                                Some(false) => declined = true,
+                                None => unresolved = true,
+                                Some(true) => {}
                             }
                         }
                         if declined {
                             break json!(false);
+                        }
+                        if unresolved {
+                            break Value::Null;
                         }
                     }
                 }
