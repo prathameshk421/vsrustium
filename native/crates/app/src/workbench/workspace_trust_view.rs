@@ -325,15 +325,7 @@ impl Workbench {
                 if changed {
                     self.workspace_trust_changed(window, cx);
                 }
-                if trusted && request.uris.iter().any(|uri| !self.workspace_trust.is_uri_trusted(uri)) {
-                    self.notify_error(crate::nls::localize_key(
-                        Some("vs/workbench/services/workspaces/common/workspaceTrust#unresolvedWorkspaceTrustSource"),
-                        crate::workspace_trust::UNRESOLVED_SOURCE,
-                    ));
-                    None
-                } else {
-                    Some(trusted)
-                }
+                Some(trusted)
             }
             Err(error) => {
                 self.notify_error(crate::nls::localize_key(Some("vs/workbench/services/workspaces/common/workspaceTrust#unresolvedWorkspaceTrustSource"), error));
