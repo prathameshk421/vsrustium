@@ -254,6 +254,9 @@ impl Workbench {
                         }
                     }
                 }
+                if sender.is_canceled() {
+                    break Value::Null;
+                }
                 let Ok(next) = workbench.update_in(cx, |workbench, window, cx| workbench.step_resource_trust(&parsed, window, cx)) else {
                     break Value::Null;
                 };
@@ -325,7 +328,7 @@ impl Workbench {
                 if changed {
                     self.workspace_trust_changed(window, cx);
                 }
-                Some(trusted)
+                if trusted && request.uris.iter().any(|uri| !self.workspace_trust.is_uri_trusted(uri)) { None } else { Some(trusted) }
             }
             Err(error) => {
                 self.notify_error(crate::nls::localize_key(Some("vs/workbench/services/workspaces/common/workspaceTrust#unresolvedWorkspaceTrustSource"), error));
