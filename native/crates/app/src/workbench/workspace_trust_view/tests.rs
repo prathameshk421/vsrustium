@@ -476,15 +476,22 @@ fn request_resource_trust_rechecks_after_same_wait_when_prior_resource_loses_tru
 #[gpui::test]
 fn request_resource_trust_does_not_loop_on_prestored_unresolved_virtual_uri(cx: &mut TestAppContext) {
     let vfs = Uri::new("vscode-vfs", "github+abc", "/owner/repo", "", "").unwrap().to_json();
-    let (wb, cx1, _, _rx) = trust_window("/workspace", json!({ "uriTrustInfo": [{ "uri": vfs, "trusted": true }] }), cx);
+    let other = Uri::file("/other").to_json();
+    let (wb, cx1, shared, _rx) = trust_window("/workspace", vfs.clone(), cx);
+    assert!(shared.lock().unwrap().get(STORAGE_KEY).is_some_and(|raw| raw.contains("github+abc")), "VFS URI must be pre-stored");
 
-    let Outcome::Pending(mut pending) = wb.update_in(cx1, |wb, window, cx| wb.request_resource_trust(&json!({ "uri": vfs }), window, cx)) else {
+    // Request A asks for pre-stored unresolved `vfs`; overlapping Request B asks for `[vfs, other]`.
+    let Outcome::Pending(mut req_a) = wb.update_in(cx1, |wb, window, cx| wb.request_resource_trust(&json!({ "uri": vfs }), window, cx)) else {
         panic!("unresolved vscode-vfs should prompt")
+    };
+    let Outcome::Pending(mut req_b) = wb.update_in(cx1, |wb, window, cx| wb.request_resource_trust(&json!({ "uri": vfs, "uris": [vfs, other] }), window, cx)) else {
+        panic!("overlapping request should wait")
     };
     assert_eq!(wb.read_with(cx1, |wb, _| wb.dialogs.len()), 1);
     wb.update(cx1, |wb, cx| wb.close_custom_dialog(0, cx));
     cx1.run_until_parked();
-    assert_eq!(pending.try_recv().unwrap(), Some(Ok(Value::Null)));
+    assert_eq!(req_a.try_recv().unwrap(), Some(Ok(Value::Null)));
+    assert_eq!(req_b.try_recv().unwrap(), Some(Ok(Value::Null)), "overlapping waiter must resolve null without reopening");
     assert_eq!(wb.read_with(cx1, |wb, _| wb.dialogs.len()), 0, "must not reopen dialog in a loop");
     wb.read_with(cx1, |wb, _| {
         assert!(wb.notifications.model.items.iter().any(|n| n.message.raw.contains("source of this workspace could not be determined")));
