@@ -425,3 +425,68 @@ fn request_resource_trust_coalesces_concurrent_requests_and_handles_workspace_fi
     assert_eq!(ws_req.try_recv().unwrap(), Some(Ok(json!(true))));
     assert!(matches!(wb.read_with(cx1, |wb, _| wb.is_resource_trusted(&workspace_file)), Outcome::Ready(Ok(val)) if val == json!(true)));
 }
+
+#[gpui::test]
+fn request_resource_trust_rechecks_after_same_wait_when_prior_resource_loses_trust(cx: &mut TestAppContext) {
+    let (wb, cx1, _, _rx) = trust_window("/workspace", json!({ "uriTrustInfo": [] }), cx);
+
+    let alpha = Uri::file("/alpha").to_json();
+    let alpha_one = Uri::new("file", "", "/alpha", "one", "").unwrap().to_json();
+    let alpha_two = Uri::new("file", "", "/alpha", "two", "").unwrap().to_json();
+    let beta = Uri::file("/beta").to_json();
+
+    // Two concurrent alias dialogs for `/alpha` with distinct query keys; accepting `?one` trusts `/alpha`.
+    let Outcome::Pending(mut first_alias) = wb.update_in(cx1, |wb, window, cx| wb.request_resource_trust(&json!({ "uri": alpha_one }), window, cx)) else { panic!("alias 1") };
+    let Outcome::Pending(mut second_alias) = wb.update_in(cx1, |wb, window, cx| wb.request_resource_trust(&json!({ "uri": alpha_two }), window, cx)) else { panic!("alias 2") };
+    assert_eq!(wb.read_with(cx1, |wb, _| wb.dialogs.len()), 2);
+
+    // `dialogs` is FIFO (`[?one, ?two]`): accept `?one` to trust `/alpha` while leaving `?two` open.
+    wb.update(cx1, |wb, cx| wb.close_custom_dialog(0, cx));
+    cx1.run_until_parked();
+    assert_eq!(first_alias.try_recv().unwrap(), Some(Ok(json!(true))));
+    assert!(matches!(wb.read_with(cx1, |wb, _| wb.is_resource_trusted(&alpha)), Outcome::Ready(Ok(val)) if val == json!(true)));
+
+    // Request `[/alpha, /beta]`: `/alpha` is currently trusted, so it queues a dialog for `/beta` only (`WaitSame`).
+    let Outcome::Pending(mut both) = wb.update_in(cx1, |wb, window, cx| wb.request_resource_trust(&json!({ "uri": alpha, "uris": [alpha, beta] }), window, cx)) else { panic!("beta prompt") };
+    assert_eq!(wb.read_with(cx1, |wb, _| wb.dialogs.len()), 2);
+
+    // Decline `?two` (front of `dialogs`), which revokes `/alpha` trust while `/beta` is still pending.
+    wb.update(cx1, |wb, cx| wb.close_custom_dialog(1, cx));
+    cx1.run_until_parked();
+    assert_eq!(second_alias.try_recv().unwrap(), Some(Ok(json!(false))));
+    assert!(matches!(wb.read_with(cx1, |wb, _| wb.is_resource_trusted(&alpha)), Outcome::Ready(Ok(val)) if val == json!(false)));
+
+    // Accept the `/beta` dialog: `both` must NOT resolve `true` because `/alpha` lost trust;
+    // it must re-check and open a new dialog for `/alpha`.
+    wb.update(cx1, |wb, cx| wb.close_custom_dialog(0, cx));
+    cx1.run_until_parked();
+    assert_eq!(both.try_recv().unwrap(), None, "must re-prompt for /alpha instead of returning true");
+    wb.read_with(cx1, |wb, _| {
+        assert_eq!(wb.dialogs.len(), 1);
+        let dialog = &wb.dialogs[0].dialog;
+        assert!(dialog.details[2].contains("alpha"), "re-prompt should name /alpha: {:?}", dialog.details);
+    });
+
+    // Accept the new `/alpha` dialog -> now both `/alpha` and `/beta` are trusted and `both` resolves `true`.
+    wb.update(cx1, |wb, cx| wb.close_custom_dialog(0, cx));
+    cx1.run_until_parked();
+    assert_eq!(both.try_recv().unwrap(), Some(Ok(json!(true))));
+}
+
+#[gpui::test]
+fn request_resource_trust_does_not_loop_on_prestored_unresolved_virtual_uri(cx: &mut TestAppContext) {
+    let vfs = Uri::new("vscode-vfs", "github+abc", "/owner/repo", "", "").unwrap().to_json();
+    let (wb, cx1, _, _rx) = trust_window("/workspace", json!({ "uriTrustInfo": [{ "uri": vfs, "trusted": true }] }), cx);
+
+    let Outcome::Pending(mut pending) = wb.update_in(cx1, |wb, window, cx| wb.request_resource_trust(&json!({ "uri": vfs }), window, cx)) else {
+        panic!("unresolved vscode-vfs should prompt")
+    };
+    assert_eq!(wb.read_with(cx1, |wb, _| wb.dialogs.len()), 1);
+    wb.update(cx1, |wb, cx| wb.close_custom_dialog(0, cx));
+    cx1.run_until_parked();
+    assert_eq!(pending.try_recv().unwrap(), Some(Ok(Value::Null)));
+    assert_eq!(wb.read_with(cx1, |wb, _| wb.dialogs.len()), 0, "must not reopen dialog in a loop");
+    wb.read_with(cx1, |wb, _| {
+        assert!(wb.notifications.model.items.iter().any(|n| n.message.raw.contains("source of this workspace could not be determined")));
+    });
+}
