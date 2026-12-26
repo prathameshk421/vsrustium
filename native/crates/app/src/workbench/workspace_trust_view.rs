@@ -221,6 +221,7 @@ impl Workbench {
             Ok(parsed) => parsed,
             Err(error) => return Outcome::Ready(Err(error)),
         };
+        let host_gen = (self.extension_host_starts, self.extension_host_stopped);
         let first = self.step_resource_trust(&parsed, window, cx);
         let mut step = match first {
             ResourceTrustStep::Done(value) => return Outcome::Ready(Ok(value)),
@@ -257,7 +258,12 @@ impl Workbench {
                 if sender.is_canceled() {
                     break Value::Null;
                 }
-                let Ok(next) = workbench.update_in(cx, |workbench, window, cx| workbench.step_resource_trust(&parsed, window, cx)) else {
+                let Ok(Some(next)) = workbench.update_in(cx, |workbench, window, cx| {
+                    if (workbench.extension_host_starts, workbench.extension_host_stopped) != host_gen {
+                        return None;
+                    }
+                    Some(workbench.step_resource_trust(&parsed, window, cx))
+                }) else {
                     break Value::Null;
                 };
                 step = next;
@@ -346,6 +352,14 @@ impl Workbench {
         let request = self.workspace_trust.resource_requests.remove(index);
         for waiter in request.waiters {
             let _ = waiter.send(None);
+        }
+    }
+
+    pub(super) fn cancel_all_resource_trust_requests(&mut self) {
+        for request in self.workspace_trust.resource_requests.drain(..) {
+            for waiter in request.waiters {
+                let _ = waiter.send(None);
+            }
         }
     }
 

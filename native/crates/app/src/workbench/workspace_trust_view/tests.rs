@@ -525,3 +525,30 @@ fn request_resource_trust_does_not_loop_when_approval_leaves_uri_untrusted(cx: &
     assert_eq!(pending.try_recv().unwrap(), Some(Ok(Value::Null)));
     assert_eq!(wb.read_with(cx1, |wb, _| wb.dialogs.len()), 0, "must not reopen dialog in a loop");
 }
+
+#[gpui::test]
+fn request_resource_trust_canceled_waiter_and_host_stop_do_not_grant_or_reprompt(cx: &mut TestAppContext) {
+    let (wb, cx1, _, _rx) = trust_window("/workspace", json!({ "uriTrustInfo": [] }), cx);
+    let alpha = Uri::file("/alpha").to_json();
+    let beta = Uri::file("/beta").to_json();
+    let gamma = Uri::file("/gamma").to_json();
+
+    // 1. Canceled overlapping waiter: drop `[alpha, beta]` receiver before accepting `[alpha]` -> no `[beta]` prompt.
+    let Outcome::Pending(mut req_alpha) = wb.update_in(cx1, |wb, window, cx| wb.request_resource_trust(&json!({ "uri": alpha }), window, cx)) else { panic!("prompt alpha") };
+    let Outcome::Pending(req_both) = wb.update_in(cx1, |wb, window, cx| wb.request_resource_trust(&json!({ "uri": alpha, "uris": [alpha, beta] }), window, cx)) else { panic!("wait both") };
+    drop(req_both);
+    wb.update(cx1, |wb, cx| wb.close_custom_dialog(0, cx));
+    cx1.run_until_parked();
+    assert_eq!(req_alpha.try_recv().unwrap(), Some(Ok(json!(true))));
+    assert_eq!(wb.read_with(cx1, |wb, _| wb.dialogs.len()), 0, "canceled overlapping waiter must not open /beta dialog");
+
+    // 2. Stopping the extension host cancels pending resource trust requests and prevents stale dialogs from granting trust.
+    let Outcome::Pending(mut req_gamma) = wb.update_in(cx1, |wb, window, cx| wb.request_resource_trust(&json!({ "uri": gamma }), window, cx)) else { panic!("prompt gamma") };
+    assert_eq!(wb.read_with(cx1, |wb, _| wb.dialogs.len()), 1);
+    wb.update(cx1, |wb, cx| wb.stop_extension_host(cx));
+    cx1.run_until_parked();
+    assert_eq!(req_gamma.try_recv().unwrap(), Some(Ok(Value::Null)));
+    wb.update(cx1, |wb, cx| wb.close_custom_dialog(0, cx));
+    cx1.run_until_parked();
+    assert!(matches!(wb.read_with(cx1, |wb, _| wb.is_resource_trusted(&gamma)), Outcome::Ready(Ok(val)) if val == json!(false)), "stale dialog after host stop must not grant trust");
+}
