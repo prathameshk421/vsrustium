@@ -1042,3 +1042,24 @@ fn save_workspace_as_does_not_default_into_or_delete_untitled_workspace_siblings
 
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+#[cfg(unix)]
+fn same_path_detects_the_same_existing_file_across_aliases_and_keeps_distinct_files_apart() {
+    use super::same_path;
+    let dir = std::env::temp_dir().join(format!("rscode-same-path-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let original = dir.join("project.code-workspace");
+    let alias = dir.join("Project-Alias.code-workspace");
+    let other = dir.join("other.code-workspace");
+    std::fs::write(&original, "{}").unwrap();
+    std::fs::write(&other, "{}").unwrap();
+    std::os::unix::fs::symlink(&original, &alias).unwrap();
+
+    assert!(same_path(&original, &alias), "symlink to the same workspace file matches");
+    assert!(!same_path(&original, &other), "distinct workspace files stay distinct");
+    assert!(!same_path(&original, &dir.join("missing.code-workspace")), "missing target does not match");
+
+    std::fs::remove_dir_all(dir).unwrap();
+}

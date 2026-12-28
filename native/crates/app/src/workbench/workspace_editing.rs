@@ -595,14 +595,24 @@ pub(super) async fn save_untitled_before_shutdown(workbench: &WeakEntity<Workben
             let Ok(picked) = workbench.update(cx, |workbench, cx| workbench.pick_new_workspace_path(cx)) else { return true };
             let Ok(Some(target)) = picked.await else { return true };
             let saved = workbench.update(cx, |workbench, cx| workbench.save_workspace_file_as(&untitled, &target, cx).map(|()| target));
-            if let Ok(Ok(target)) = saved {
-                let _ = workbench.update(cx, |workbench, _| {
-                    let entry = crate::recently_opened::entry(crate::recently_opened::Kind::Workspace, &target, None);
-                    crate::recently_opened::add(&mut workbench.shared_storage.lock().unwrap(), vec![entry]);
-                });
-                delete_untitled_workspace(&user_data, &untitled);
+            match saved {
+                Ok(Ok(target)) => {
+                    let _ = workbench.update(cx, |workbench, _| {
+                        let entry = crate::recently_opened::entry(crate::recently_opened::Kind::Workspace, &target, None);
+                        crate::recently_opened::add(&mut workbench.shared_storage.lock().unwrap(), vec![entry]);
+                    });
+                    delete_untitled_workspace(&user_data, &untitled);
+                    false
+                }
+                Ok(Err(error)) => {
+                    let _ = workbench.update(cx, |workbench, cx| {
+                        workbench.notify_error(error.to_string());
+                        cx.notify();
+                    });
+                    true
+                }
+                Err(_) => true,
             }
-            false
         }
         1 => {
             delete_untitled_workspace(&user_data, &untitled);
@@ -691,7 +701,27 @@ fn same_folder(a: &WorkspaceFolder, b: &WorkspaceFolder) -> bool {
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
-    config::workspace::local_folder_key(a) == config::workspace::local_folder_key(b)
+    if config::workspace::local_folder_key(a) == config::workspace::local_folder_key(b) {
+        return true;
+    }
+    same_existing_file(a, b)
+}
+
+#[cfg(unix)]
+fn same_existing_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(left), Ok(right)) => left.dev() == right.dev() && left.ino() == right.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_existing_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(left), Ok(right)) => config::workspace::local_folder_key(&left) == config::workspace::local_folder_key(&right),
+        _ => false,
+    }
 }
 
 /// `removeTrailingPathSeparator`.
