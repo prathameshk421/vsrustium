@@ -440,18 +440,18 @@ mod tests {
 
     #[test]
     fn remove_from_empty_array() {
-        assert!(remove_property("[]", &[Segment::Index(0)], &options()).is_empty());
+        assert_eq!(try_set_property("[]", &[Segment::Index(0)], None, &options()), Ok(Vec::new()));
     }
 
     #[test]
     fn remove_past_single_array_element() {
-        assert!(remove_property("[1]", &[Segment::Index(1)], &options()).is_empty());
+        assert_eq!(try_set_property("[1]", &[Segment::Index(1)], None, &options()), Ok(Vec::new()));
     }
 
     #[test]
     fn remove_past_multiple_array_elements() {
         for index in [2, 5, usize::MAX] {
-            assert!(remove_property("[1, 2]", &[Segment::Index(index)], &options()).is_empty());
+            assert_eq!(try_set_property("[1, 2]", &[Segment::Index(index)], None, &options()), Ok(Vec::new()), "index {index}");
         }
         set("[1, 2]", &[Segment::Index(5)], Some(json!(3)), "[\n  1,\n  2,\n  3\n]");
     }
@@ -459,7 +459,7 @@ mod tests {
     #[test]
     fn remove_final_element_from_unclosed_array() {
         for (content, index) in [("[\"é", 0), ("[1", 0), ("[1, 2", 1), ("[1, 2 // ]", 1), ("[[1]", 0)] {
-            assert!(remove_property(content, &[Segment::Index(index)], &options()).is_empty(), "{content:?}");
+            assert_eq!(try_set_property(content, &[Segment::Index(index)], None, &options()), Ok(Vec::new()), "{content:?}");
         }
         set("[[1] /* ] */,]", &[Segment::Index(0)], None, "[]");
     }

@@ -246,6 +246,68 @@ fn adding_a_folder_enters_an_untitled_workspace_in_the_same_window(cx: &mut Test
     assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
 }
 
+/// workspaces.ts `doParseStoredWorkspace`: a source without a `folders` array cannot be relocated.
+#[gpui::test]
+fn save_workspace_as_refuses_an_invalid_source_before_entering(cx: &mut TestAppContext) {
+    use crate::workspace_trust::{Startup, TrustUri, WorkspaceTrust};
+
+    let (dir, workbench, cx) = workbench_with_folders("save-invalid-workspace", &["folder"], json!({}), cx);
+    let user_data = dir.join("user-data");
+    let source = super::create_untitled_workspace(&user_data, &[file_folder_to_add(dir.join("folder"), None)]).unwrap();
+    let workspace = Workspace::open(source.clone());
+    let target = dir.join("saved.code-workspace");
+    let destination = "// Existing workspace\n{\"folders\": []}\n";
+    std::fs::write(&target, destination).unwrap();
+    let target_uri = TrustUri::File(target.clone());
+    let shared_storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
+    cx.update(|_, cx| {
+        cx.set_global(crate::AppState {
+            args: Vec::new(),
+            runtime: exthost::Runtime::Bun,
+            user_data: user_data.clone(),
+            app_root: dir.clone(),
+            builtins: Vec::new(),
+            user_extensions_folder: dir.join("extensions"),
+            shared_storage: shared_storage.clone(),
+        });
+    });
+    workbench.update(cx, |workbench, _| {
+        workbench.folder.as_mut().unwrap().workspace = workspace.clone();
+        workbench.shared_storage = shared_storage.clone();
+        let mut storage = workbench.workspace_storage.lock().unwrap();
+        workbench.workspace_trust = WorkspaceTrust::new(shared_storage, Startup { enabled: true, workspace: Some(&workspace), empty_window_trusted: true, workspace_storage: &mut storage, user_data: &user_data });
+        workbench.workspace_trust.set_workspace_trust(true, &mut storage, true).unwrap();
+        assert!(workbench.workspace_trust.is_trusted());
+        assert!(!workbench.workspace_trust.is_uri_trusted(&target_uri));
+    });
+
+    // The open workspace still has its folders after the source is changed on disk.
+    std::fs::write(&source, "[]").unwrap();
+    cx.executor().allow_parking();
+    workbench.update_in(cx, |workbench, window, cx| workbench.save_workspace_as(target.clone(), window, cx));
+    cx.run_until_parked();
+    let (active, target_trusted, notified) = workbench.read_with(cx, |workbench, _| {
+        let active = workbench.workspace().unwrap().file.clone().unwrap();
+        let notified = workbench.notifications.model.items.iter().any(|item| item.message.raw.ends_with("looks like an invalid workspace file."));
+        (active, workbench.workspace_trust.is_uri_trusted(&target_uri), notified)
+    });
+    let source_text = std::fs::read_to_string(&source);
+    let target_text = std::fs::read_to_string(&target).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(target_text, destination);
+    assert_eq!(source_text.unwrap(), "[]");
+    assert_eq!(active, source);
+    assert!(!target_trusted);
+    assert!(notified);
+}
+
+#[test]
+fn workspace_save_paths_follow_platform_case_sensitivity() {
+    let source = Path::new("project.code-workspace");
+    assert!(super::same_path(source, source));
+    assert_eq!(super::same_path(source, Path::new("Project.code-workspace")), !cfg!(target_os = "linux"));
+}
+
 /// abstractWorkspaceEditingService.ts `updateFolders`: replacing the folder of a single-folder window (one of any
 /// scheme: `includesSingleFolderWorkspace` is `extUri.isEqual` with its folder) creates an untitled workspace of the
 /// folder added, not of both.

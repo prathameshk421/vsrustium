@@ -308,7 +308,7 @@ impl Workbench {
             let folders = self.workspace().map(|workspace| workspace.folders.iter().map(|folder| (folder.clone(), None)).collect()).unwrap_or_default();
             return self.create_and_enter_workspace(folders, Some(target), window, cx);
         };
-        if current == target {
+        if same_path(&current, &target) {
             return self.save_workspace(&current, cx);
         }
         if !self.is_valid_target_workspace_path(&target, window, cx) {
@@ -338,24 +338,24 @@ impl Workbench {
         if file.exists() {
             return;
         }
-        let content = rewrite_for_new_location("{\n\t\"folders\": []\n}", file, file);
-        if let Err(error) = std::fs::write(file, content) {
+        if let Err(error) = std::fs::write(file, "{\n\t\"folders\": []\n}") {
             self.notify_error(error.to_string());
         }
     }
 
-    /// `saveWorkspaceAs`: a saved target takes this window's profile, then the workspace file's text with its folders
-    /// rewritten for `target`, then the target trusted when this window is (`trustWorkspaceConfiguration`).
+    /// `saveWorkspaceAs`: rewrite the folders for `target`. After saving, associate this window's profile and trust
+    /// the target when this window is trusted (`trustWorkspaceConfiguration`).
     fn save_workspace_file_as(&mut self, source: &Path, target: &Path, cx: &mut Context<Self>) -> std::io::Result<()> {
+        let relocating = !same_path(source, target);
+        if relocating {
+            let content = std::fs::read_to_string(source)?;
+            let rewritten = rewrite_for_new_location(&content, source, target).map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+            std::fs::write(target, rewritten)?;
+        }
         if !is_own_untitled_workspace(&cx.global::<crate::AppState>().user_data, target) {
             self.set_current_profile_for_workspace(target, cx);
         }
-        if same_path(source, target) {
-            return Ok(());
-        }
-        let content = std::fs::read_to_string(source)?;
-        std::fs::write(target, rewrite_for_new_location(&content, source, target))?;
-        if self.workspace().is_some() && self.workspace_trust.is_trusted() {
+        if relocating && self.workspace().is_some() && self.workspace_trust.is_trusted() {
             let empty_window_trusted = self.setting("security.workspace.trust.emptyWindow") == true;
             let target = crate::workspace_trust::TrustUri::File(target.to_path_buf());
             let _ = self.workspace_trust.set_uris_trust(&[target], true, &mut self.workspace_storage.lock().unwrap(), empty_window_trusted);
@@ -691,8 +691,7 @@ fn same_folder(a: &WorkspaceFolder, b: &WorkspaceFolder) -> bool {
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
-    let separators = ['/', std::path::MAIN_SEPARATOR];
-    a.to_string_lossy().to_lowercase().trim_end_matches(separators) == b.to_string_lossy().to_lowercase().trim_end_matches(separators)
+    config::workspace::local_folder_key(a) == config::workspace::local_folder_key(b)
 }
 
 /// `removeTrailingPathSeparator`.
