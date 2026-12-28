@@ -587,21 +587,30 @@ pub(super) async fn save_untitled_before_shutdown(workbench: &WeakEntity<Workben
     });
     let Ok(Some((untitled, user_data, answer))) = asked else { return false };
     let Ok((button, checked)) = answer.await else { return true };
-    if button != 2 && checked {
-        let _ = workbench.update(cx, |workbench, _| workbench.update_setting("window.confirmSaveUntitledWorkspace", json!(false)));
-    }
+    let persist_discard = |workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext| {
+        if checked {
+            let _ = workbench.update(cx, |workbench, _| workbench.update_setting("window.confirmSaveUntitledWorkspace", json!(false)));
+        }
+    };
     match button {
         0 => {
             let Ok(picked) = workbench.update(cx, |workbench, cx| workbench.pick_new_workspace_path(cx)) else { return true };
             let Ok(Some(target)) = picked.await else { return true };
+            let valid = workbench.update_in(cx, |workbench, window, cx| workbench.is_valid_target_workspace_path(&target, window, cx));
+            if !matches!(valid, Ok(true)) {
+                return true;
+            }
             let saved = workbench.update(cx, |workbench, cx| workbench.save_workspace_file_as(&untitled, &target, cx).map(|()| target));
             match saved {
                 Ok(Ok(target)) => {
+                    persist_discard(workbench, cx);
                     let _ = workbench.update(cx, |workbench, _| {
                         let entry = crate::recently_opened::entry(crate::recently_opened::Kind::Workspace, &target, None);
                         crate::recently_opened::add(&mut workbench.shared_storage.lock().unwrap(), vec![entry]);
                     });
-                    delete_untitled_workspace(&user_data, &untitled);
+                    if !same_path(&untitled, &target) {
+                        delete_untitled_workspace(&user_data, &untitled);
+                    }
                     false
                 }
                 Ok(Err(error)) => {
@@ -615,6 +624,7 @@ pub(super) async fn save_untitled_before_shutdown(workbench: &WeakEntity<Workben
             }
         }
         1 => {
+            persist_discard(workbench, cx);
             delete_untitled_workspace(&user_data, &untitled);
             false
         }
@@ -716,7 +726,12 @@ fn same_existing_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(target_os = "windows")]
+fn same_existing_file(a: &Path, b: &Path) -> bool {
+    same_file::is_same_file(a, b).unwrap_or(false)
+}
+
+#[cfg(all(not(unix), not(target_os = "windows")))]
 fn same_existing_file(a: &Path, b: &Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(left), Ok(right)) => config::workspace::local_folder_key(&left) == config::workspace::local_folder_key(&right),

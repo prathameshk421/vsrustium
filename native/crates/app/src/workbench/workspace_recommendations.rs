@@ -348,39 +348,42 @@ fn write_recommendation(file: &Path, prefix: &[&str], id: &str, add: bool) -> st
         Err(error) if error.kind() == ErrorKind::NotFound => "{}".into(),
         Err(error) => return Err(error),
     };
-    let mut errors = Vec::new();
-    let tree = parse_tree(&text, &mut errors, ParseOptions { allow_empty_content: true, ..ParseOptions::default() });
-    if !errors.is_empty() {
+    let invalid_file = || {
         let message = localize_key(
             Some("vs/workbench/services/configuration/common/jsonEditingService#errorInvalidFile"),
             "Unable to write into the file. Please open the file to correct errors/warnings in the file and try again.",
         );
-        return Err(Error::new(ErrorKind::InvalidData, message.into_owned()));
+        Error::new(ErrorKind::InvalidData, message.into_owned())
+    };
+    let mut errors = Vec::new();
+    let tree = parse_tree(&text, &mut errors, ParseOptions { allow_empty_content: true, ..ParseOptions::default() });
+    if !errors.is_empty() {
+        return Err(invalid_file());
     }
     let property = |parent: Option<usize>, key: &str| -> std::io::Result<Option<usize>> {
         let Some(parent) = parent.map(|id| tree.node(id)) else { return Ok(None) };
         if parent.kind != NodeType::Object {
-            return Err(Error::new(ErrorKind::InvalidData, format!("Expected an object before '{key}' in extension recommendations.")));
+            return Err(invalid_file());
         }
         let mut matches = parent.children.iter().map(|&id| tree.node(id)).filter(|node| node.children.first().is_some_and(|&name| tree.node(name).value == key));
         let value = matches.next().and_then(|node| node.children.get(1).copied());
         if matches.next().is_some() {
-            return Err(Error::new(ErrorKind::InvalidData, format!("Duplicate property '{key}' in extension recommendations.")));
+            return Err(invalid_file());
         }
         Ok(value)
     };
     let config = prefix.iter().try_fold(tree.root, |parent, key| property(parent, key))?;
     let path = |key: &str, index: usize| prefix.iter().map(|key| Segment::Key((*key).into())).chain([Segment::Key(key.into()), Segment::Index(index)]).collect::<Vec<_>>();
-    let index_in = |key: &str, list: Option<usize>| -> std::io::Result<Option<usize>> {
+    let index_in = |list: Option<usize>| -> std::io::Result<Option<usize>> {
         let Some(list) = list else { return Ok(None) };
         let list = tree.node(list);
         if list.kind != NodeType::Array {
-            return Err(Error::new(ErrorKind::InvalidData, format!("Expected '{key}' to be an array in extension recommendations.")));
+            return Err(invalid_file());
         }
         Ok(list.children.iter().position(|&entry| tree.node(entry).value.as_str().is_some_and(|entry| entry.eq_ignore_ascii_case(id))))
     };
-    let recommended = index_in("recommendations", property(config, "recommendations")?)?;
-    let unwanted = index_in("unwantedRecommendations", property(config, "unwantedRecommendations")?)?;
+    let recommended = index_in(property(config, "recommendations")?)?;
+    let unwanted = index_in(property(config, "unwantedRecommendations")?)?;
     let mut writes = Vec::new();
     if add {
         writes.push((path("recommendations", usize::MAX), Some(json!(id))));
@@ -471,6 +474,11 @@ mod tests {
 
     #[test]
     fn removing_from_malformed_recommendations_field_returns_invalid_data() {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/services/configuration/common/jsonEditingService": {
+                "errorInvalidFile": "Datei ungültig"
+            }
+        }));
         let dir = std::env::temp_dir().join(format!("rscode-remove-invalid-recommendations-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("extensions.json");
@@ -480,6 +488,7 @@ mod tests {
         let after = std::fs::read_to_string(&file).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
         assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), "Datei ungültig");
         assert_eq!(after, content);
     }
 
